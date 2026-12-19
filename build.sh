@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build trm for every platform/architecture combination supported with
+# Build trm for the selected platforms and architectures with
 # CGO_ENABLED=0. Outputs go to ./dist/trm-<platform>-<arch>[.exe].
 set -euo pipefail
 
@@ -32,14 +32,7 @@ targets=(
 	linux/arm
 	linux/386
 	linux/loong64
-	linux/mips
-	linux/mipsle
-	linux/mips64
-	linux/mips64le
-	linux/ppc64
-	linux/ppc64le
 	linux/riscv64
-	linux/s390x
 	windows/amd64
 	windows/arm64
 	windows/386
@@ -50,16 +43,6 @@ targets=(
 	freebsd/arm64
 	freebsd/arm
 	freebsd/386
-	netbsd/amd64
-	netbsd/arm64
-	netbsd/arm
-	netbsd/386
-	openbsd/amd64
-	openbsd/arm64
-	openbsd/arm
-	openbsd/386
-	openbsd/ppc64
-	openbsd/riscv64
 )
 
 for target in "${targets[@]}"; do

@@ -20,18 +20,22 @@ type sizePair struct {
 
 // tui is the client-side attach screen state.
 type tui struct {
-	root      *node
-	focus     string
-	width     int
-	height    int
-	snapshots map[string]protocol.Snapshot
-	sentSizes map[string]sizePair
-	ended     []string
-	screen    *uv.TerminalScreen
-	raw       io.Writer
-	dirty     bool
-	// fullRedraw paints every frame from scratch on terminals (notably
-	// Termux) whose screen can drift from the renderer's incremental model.
+	root       *node
+	focus      string
+	width      int
+	height     int
+	snapshots  map[string]protocol.Snapshot
+	sentSizes  map[string]sizePair
+	ended      []string
+	drag       *dividerLayout
+	termux     bool
+	touch      touchResize
+	selection  *selection
+	screen     *uv.TerminalScreen
+	raw        io.Writer
+	dirty      bool
+	painted    []paneFrame
+	display    displayState
 	fullRedraw bool
 }
 
@@ -41,34 +45,34 @@ var (
 	tooSmallStyle = uv.Style{Attrs: uv.AttrBold | uv.AttrReverse}
 )
 
-// draw paints the whole UI and flushes the diff to the terminal.
+// Snapshots are immutable. A new cell slice, pane rectangle or selection
+// invalidates just that pane, even when several sessions share a version.
+type paneFrame struct {
+	paneLayout
+	first  *protocol.Cell
+	lo, hi int
+}
+
+// draw updates the retained screen and flushes the diff to the terminal.
 func (t *tui) draw() error {
 	scr := t.screen
 	if scr == nil || t.width <= 0 || t.height <= 0 {
 		return nil
 	}
-	if t.fullRedraw {
-		// TerminalScreen.Resize also invalidates the renderer's cursor and
-		// schedules a full erase/repaint, which resynchronizes its model with
-		// what Termux actually shows.
+	if t.fullRedraw || scr.Width() != t.width || scr.Height() != t.height {
+		// A viewport change may reflow old rows. Invalidate both caches.
 		scr.Resize(t.width, t.height)
+		t.painted = nil
+		t.display = displayState{}
 	}
 	t.syncMouse(scr)
 
-	// Start every frame from unstyled blank cells so content from a previous
-	// frame cannot leak through.
-	blank := uv.EmptyCell
-	for y := 0; y < t.height; y++ {
-		for x := 0; x < t.width; x++ {
-			scr.SetCell(x, y, &blank)
-		}
-	}
-
 	l := layoutTree(t.root, t.width, t.height)
 	if !l.ok {
+		t.painted = nil
+		fillRect(scr, rect{w: t.width, h: t.height}, " ", uv.Style{})
 		t.hideCursor(scr)
 		drawCentered(scr, t.height/2, t.width, i18n.T("status.tooSmall"), tooSmallStyle)
-		scr.Render()
 		return t.flush(scr)
 	}
 
@@ -78,9 +82,24 @@ func (t *tui) draw() error {
 		}
 	}
 
-	for _, p := range l.panes {
-		if snap, ok := t.snapshots[p.name]; ok {
-			drawSnapshot(scr, p.content, snap)
+	if len(t.painted) != len(l.panes) {
+		t.painted = make([]paneFrame, len(l.panes))
+	}
+	for i, p := range l.panes {
+		snap := t.snapshots[p.name]
+		frame := paneFrame{paneLayout: p}
+		var sel *selection
+		if t.selection != nil && t.selection.name == p.name {
+			sel = t.selection
+			snap = sel.snap
+			frame.lo, frame.hi = sel.bounds()
+		}
+		if len(snap.Cells) > 0 {
+			frame.first = &snap.Cells[0]
+		}
+		if t.painted[i] != frame {
+			drawSnapshot(scr, p.content, snap, sel)
+			t.painted[i] = frame
 		}
 	}
 
@@ -88,14 +107,12 @@ func (t *tui) draw() error {
 		t.drawStatus(scr, l.status)
 	}
 	t.updateCursor(scr, l)
-	scr.Render()
 	return t.flush(scr)
 }
 
 // syncMouse enables mouse tracking when the focused application uses the
-// mouse. Split mode additionally keeps click tracking on so a click can focus
-// a pane. In single-pane mode with a normal application, the terminal's own
-// text selection and scrolling stay available.
+// mouse. Split mode also tracks drags for resizing panes. In single-pane mode
+// with a normal application, native selection and scrolling stay available.
 func (t *tui) syncMouse(scr *uv.TerminalScreen) {
 	mode := t.desiredMouseMode()
 	if mode == uv.MouseModeNone {
@@ -119,8 +136,8 @@ func (t *tui) syncMouse(scr *uv.TerminalScreen) {
 }
 
 // desiredMouseMode maps the focused application's mouse tracking mode to the
-// outer terminal's tracking mode. Without a mouse-aware focused application,
-// split mode still needs clicks to switch panes.
+// outer terminal's tracking mode. Split mode needs button motion even for
+// a click-only application.
 //
 // Only DEC modes 1000 (click) and 1002 (button-event/drag) are used. Termux
 // and some other restricted terminals ignore press-only mode 9 and any-motion
@@ -128,6 +145,9 @@ func (t *tui) syncMouse(scr *uv.TerminalScreen) {
 // Hover motion and press-only reporting are therefore sacrificed for
 // compatibility.
 func (t *tui) desiredMouseMode() uv.MouseMode {
+	if t.root.leafCount() > 1 {
+		return uv.MouseModeDrag
+	}
 	mode := uv.MouseModeNone
 	if snap, ok := t.snapshots[t.focus]; ok {
 		switch snap.MouseMode {
@@ -137,30 +157,7 @@ func (t *tui) desiredMouseMode() uv.MouseMode {
 			mode = uv.MouseModeDrag
 		}
 	}
-	if mode == uv.MouseModeNone && t.root.leafCount() > 1 {
-		mode = uv.MouseModeClick
-	}
 	return mode
-}
-
-// flush writes the frame and then places the cursor with an absolute CUP
-// sequence. Some terminals (notably Termux) can end up with a stale cursor
-// position after relative cursor movements near soft-wrap boundaries. The
-// renderer's logical position already matches the target, so an absolute
-// move keeps both sides in sync.
-func (t *tui) flush(scr *uv.TerminalScreen) error {
-	if err := scr.Flush(); err != nil {
-		return err
-	}
-	if t.raw == nil || !scr.CursorVisible() {
-		return nil
-	}
-	x, y := scr.CursorPosition()
-	if x < 0 || y < 0 {
-		return nil
-	}
-	_, err := io.WriteString(t.raw, ansi.CursorPosition(x+1, y+1))
-	return err
 }
 
 func (t *tui) drawStatus(scr *uv.TerminalScreen, r rect) {
@@ -173,10 +170,21 @@ func (t *tui) drawDivider(scr *uv.TerminalScreen, d dividerLayout) {
 	if d.vertical {
 		ch = "│"
 	}
-	fillRect(scr, d.rect, ch, dividerStyle)
+	style := dividerStyle
+	active := t.drag
+	if active == nil {
+		active = t.touch.pending
+	}
+	if active != nil && active.parent == d.parent && active.index == d.index {
+		style = uv.Style{Attrs: uv.AttrReverse}
+	}
+	fillRect(scr, d.rect, ch, style)
 }
 
 func (t *tui) statusText() string {
+	if t.touch.pending != nil {
+		return i18n.T("status.resize")
+	}
 	focus := "-"
 	if t.focus != "" {
 		focus = t.focus
@@ -191,12 +199,13 @@ func (t *tui) statusText() string {
 
 func (t *tui) hideCursor(scr *uv.TerminalScreen) {
 	if scr.CursorVisible() {
+		t.display.cursorChanged = true
 		scr.HideCursor()
 	}
 }
 
 func (t *tui) updateCursor(scr *uv.TerminalScreen, l layout) {
-	if t.focus == "" {
+	if t.focus == "" || (t.selection != nil && t.selection.anchor != t.selection.end) {
 		t.hideCursor(scr)
 		return
 	}
@@ -216,10 +225,17 @@ func (t *tui) updateCursor(scr *uv.TerminalScreen, l layout) {
 		t.hideCursor(scr)
 		return
 	}
+	x, y := p.x+snap.CursorX, p.y+snap.CursorY
 	if !scr.CursorVisible() {
 		scr.ShowCursor()
+		t.display.cursorChanged = true
 	}
-	scr.SetCursorPosition(p.x+snap.CursorX, p.y+snap.CursorY)
+	// Keep positioning in the same output batch as the row updates. Leaving
+	// UV's cursor coordinates unset prevents a second, relative move at Flush.
+	if t.display.x != x || t.display.y != y {
+		t.display.x, t.display.y = x, y
+		t.display.cursorChanged = true
+	}
 	shape := uv.CursorBlock
 	switch snap.CursorStyle {
 	case 1:
@@ -269,42 +285,31 @@ func drawCentered(scr *uv.TerminalScreen, line, maxX int, text string, style uv.
 	drawText(scr, x, line, maxX, text, style)
 }
 
-func drawSnapshot(scr *uv.TerminalScreen, r rect, snap protocol.Snapshot) {
-	if snap.Cols <= 0 || snap.Rows <= 0 || len(snap.Cells) == 0 {
-		return
-	}
-	cols := min(snap.Cols, r.w)
-	rows := min(snap.Rows, r.h)
-	for y := 0; y < rows; y++ {
-		for x := 0; x < cols; {
+func drawSnapshot(scr *uv.TerminalScreen, r rect, snap protocol.Snapshot, sel *selection) {
+	// Explicitly blank uncovered cells when a snapshot is smaller than its
+	// pane, or when a wide glyph is clipped by a moving divider.
+	for y := 0; y < r.h; y++ {
+		for x := 0; x < r.w; {
+			cell := uv.EmptyCell
 			idx := y*snap.Cols + x
-			if idx < 0 || idx >= len(snap.Cells) {
-				break
+			if y < snap.Rows && x < snap.Cols && idx < len(snap.Cells) {
+				c := snap.Cells[idx]
+				w := int(c.Width)
+				if w > 0 && x+w <= min(r.w, snap.Cols) {
+					cell.Width = w
+					cell.Style = styleFromWire(c)
+					if c.Content != "" {
+						cell.Content = c.Content
+					}
+					if sel.contains(x, y, w) {
+						cell.Style.Attrs ^= uv.AttrReverse
+					}
+				}
 			}
-			c := snap.Cells[idx]
-			if c.Width == 0 {
-				x++
-				continue
+			if !cell.Equal(scr.CellAt(r.x+x, r.y+y)) {
+				scr.SetCell(r.x+x, r.y+y, &cell)
 			}
-			w := int(c.Width)
-			if w < 1 {
-				w = 1
-			}
-			if x+w > cols {
-				x++
-				continue
-			}
-			content := c.Content
-			if content == "" {
-				content = " "
-			}
-			cell := uv.Cell{
-				Content: content,
-				Width:   w,
-				Style:   styleFromWire(c),
-			}
-			scr.SetCell(r.x+x, r.y+y, &cell)
-			x += w
+			x += cell.Width
 		}
 	}
 }

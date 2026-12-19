@@ -29,10 +29,9 @@ Attach:
   -v  vertical split (panes stacked)
   Ctrl+\ detaches and returns the session to the background.
   Ctrl+] or clicking a pane switches focus in split mode.
-  Mouse/touch input is forwarded when the application enables mouse tracking.
-  Inside a trm session, attach replaces the focused pane in the parent trm
-  instead of starting a nested TUI. Several targets are split inside that pane
-  (-h/-v, vertical by default).
+  Drag a divider with the left mouse button to resize adjacent panes.
+  Termux: tap a divider, then tap its new position or swipe vertically.
+  Swipe up to move up/left, down to move down/right. Esc cancels a tap.
 `,
 
 		"session.current": "Current session: %s",
@@ -74,6 +73,7 @@ Attach:
 
 		"status.focus":    "focus: %s",
 		"status.next":     "Ctrl+] next pane",
+		"status.resize":   "Tap target or swipe up/down | Esc cancel",
 		"status.detach":   `Ctrl+\ detach`,
 		"status.tooSmall": "terminal too small",
 
@@ -108,9 +108,8 @@ Attach:
   -v  垂直分屏（上下排列）
   Ctrl+\ 分离会话并返回后台。
   分屏时按 Ctrl+] 或点击窗格切换焦点。
-  应用启用鼠标跟踪时，鼠标/触摸输入会转发给会话。
-  在 trm 会话内运行 attach 时，会用目标会话替换父 trm 当前焦点窗格，而不是
-  启动嵌套界面；多个目标会在该窗格内分屏（-h/-v，默认上下）。
+  按住鼠标左键拖动分割线可调整相邻窗格的大小。
+  Termux：点击分割线后点击目标位置，或上下滑动微调。上滑向上/左，下滑向下/右。
 `,
 
 		"session.current": "Current session: %s",
@@ -152,6 +151,7 @@ Attach:
 
 		"status.focus":    "焦点：%s",
 		"status.next":     "Ctrl+] 切换窗格",
+		"status.resize":   "点击目标或上下滑动 | Esc 取消",
 		"status.detach":   `Ctrl+\ 分离`,
 		"status.tooSmall": "终端窗口太小",
 

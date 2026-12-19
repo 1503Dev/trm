@@ -1,26 +1,19 @@
 package attach
 
 import (
-	"runtime"
 	"testing"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 func TestFullRedrawEnabled(t *testing.T) {
-	clear := func() {
-		for _, k := range []string{
-			"TRM_FULL_REDRAW",
-			"TERMUX_VERSION",
-			"TERMUX_APP_PID",
-			"TERMUX_MAIN_PACKAGE_FORMAT",
-			"PREFIX",
-			"ANDROID_ROOT",
-			"ANDROID_DATA",
-		} {
-			t.Setenv(k, "")
-		}
+	t.Setenv("WT_SESSION", "test-session")
+	t.Setenv("TERMUX_VERSION", "0.119.0")
+	t.Setenv("TRM_FULL_REDRAW", "")
+	if fullRedrawEnabled() {
+		t.Fatal("terminal detection must not force full redraw")
 	}
-
-	clear()
 	t.Setenv("TRM_FULL_REDRAW", "1")
 	if !fullRedrawEnabled() {
 		t.Error("TRM_FULL_REDRAW=1 should force full redraw")
@@ -29,28 +22,52 @@ func TestFullRedrawEnabled(t *testing.T) {
 	if fullRedrawEnabled() {
 		t.Error("TRM_FULL_REDRAW=off should disable full redraw")
 	}
+}
 
-	t.Setenv("TRM_FULL_REDRAW", "")
-	if runtime.GOOS != "android" && fullRedrawEnabled() {
-		t.Error("full redraw should be off outside Android/Termux")
+func TestTermuxTapResize(t *testing.T) {
+	ui := &tui{termux: true, root: newTree([]string{"a", "b"}, SplitHorizontal), focus: "a", width: 81, height: 24}
+	tap := func(x int) {
+		t.Helper()
+		m := uv.Mouse{X: x, Y: 4, Button: uv.MouseLeft}
+		if !ui.handleDivider(uv.MouseClickEvent(m)) || !ui.handleDivider(uv.MouseReleaseEvent(m)) {
+			t.Fatal("tap leaked to pane")
+		}
 	}
-	if runtime.GOOS == "android" && !fullRedrawEnabled() {
-		t.Error("full redraw should be on for Android")
+	tap(40)
+	if ui.touch.pending == nil {
+		t.Fatal("divider should stay highlighted after tap")
 	}
+	tap(52)
+	if ui.touch.pending != nil || ui.drag != nil || ui.focus != "a" || layoutTree(ui.root, 81, 24).panes[0].content.w != 52 {
+		t.Fatal("target tap did not finish resize")
+	}
+	tap(52)
+	if _, err := ui.handleEvent(uv.KeyPressEvent{Code: uv.KeyEscape}, nil); err != nil || ui.touch.pending != nil {
+		t.Fatal("Esc did not cancel")
+	}
+	tap(52)
+	if !ui.handleDivider(uv.MouseWheelEvent{X: 12, Y: 9, Button: uv.MouseWheelDown}) || layoutTree(ui.root, 81, 24).panes[0].content.w != 51 {
+		t.Fatal("up swipe should move selected divider left")
+	}
+}
 
-	t.Setenv("TERMUX_VERSION", "0.119.0")
-	if !fullRedrawEnabled() {
-		t.Error("TERMUX_VERSION should enable full redraw")
+func TestTermuxFixedSwipeCoordinates(t *testing.T) {
+	ui := &tui{termux: true, root: newTree([]string{"a", "b"}, SplitVertical), focus: "a", width: 81, height: 24}
+	now := time.Now()
+	m := uv.Mouse{X: 4, Y: 10, Button: uv.MouseWheelDown}
+	for i := 0; i < 4; i++ {
+		if !ui.swipeDivider(m, now.Add(time.Duration(i)*20*time.Millisecond)) {
+			t.Fatal("lost swipe after divider left original position")
+		}
 	}
-	clear()
-	t.Setenv("PREFIX", "/data/data/com.termux/files/usr")
-	if !fullRedrawEnabled() {
-		t.Error("Termux PREFIX should enable full redraw")
+	if got := layoutTree(ui.root, 81, 24).panes[0].content.h; got != 7 {
+		t.Fatalf("height=%d, want 7", got)
 	}
-	clear()
-	t.Setenv("ANDROID_ROOT", "/system")
-	t.Setenv("ANDROID_DATA", "/data")
-	if !fullRedrawEnabled() {
-		t.Error("Android environment should enable full redraw")
+	if ui.swipeDivider(m, now.Add(time.Second)) {
+		t.Fatal("stale swipe captured ordinary scrolling")
+	}
+	ui.termux = false
+	if ui.handleDivider(uv.MouseWheelEvent{X: 4, Y: 7, Button: uv.MouseWheelUp}) {
+		t.Fatal("desktop wheel should not resize panes")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -110,8 +111,11 @@ func run(names []string, dir Direction) result {
 	defer t.Stop()
 
 	scr := t.Screen()
+	if isWindowsTerminal() {
+		// Present each batch of changes atomically with DEC 2026.
+		scr.SetSynchronizedUpdates(true)
+	}
 	scr.EnterAltScreen()
-	scr.Resize(width, height)
 
 	ui := &tui{
 		root:       root,
@@ -123,6 +127,7 @@ func run(names []string, dir Direction) result {
 		screen:     scr,
 		raw:        rawWriter(t.Write),
 		fullRedraw: fullRedrawEnabled(),
+		termux:     isTermux(),
 	}
 	for _, v := range views {
 		ui.sentSizes[v.Name] = sizePair{cols: v.Cols, rows: v.Rows}
@@ -151,9 +156,23 @@ func run(names []string, dir Direction) result {
 	}
 	ui.dirty = false
 
+	// Windows buffer-size events can be missed, especially with VT input.
+	// Check the visible viewport even while both input and output are idle.
+	var sizeTicks <-chan time.Time
+	if runtime.GOOS == "windows" {
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		sizeTicks = ticker.C
+	}
+
 	events := t.Events()
 	for {
 		select {
+		case <-sizeTicks:
+			w, h := terminalSize()
+			if err := ui.resize(w, h, c); err != nil {
+				return result{errMsg: fmt.Sprintf(i18n.T("err.connectionLost"), err)}
+			}
 		case ev := <-events:
 			act, err := ui.handleEvent(ev, c)
 			if err != nil {
@@ -197,18 +216,31 @@ func (t *tui) handleEvent(ev uv.Event, c *client.Client) (action, error) {
 			}
 		}
 	case uv.WindowSizeEvent:
-		if ev.Width > 0 && ev.Height > 0 {
-			t.width, t.height = ev.Width, ev.Height
-			if t.screen != nil {
-				t.screen.Resize(ev.Width, ev.Height)
-			}
-			if err := t.syncSize(c); err != nil {
-				return actionNone, err
-			}
-			t.dirty = true
+		// Windows reports the buffer size, which can include scrollback.
+		if runtime.GOOS == "windows" {
+			ev.Width, ev.Height = terminalSize()
 		}
+		return actionNone, t.resize(ev.Width, ev.Height, c)
 	case uv.KeyPressEvent:
 		k := ev.Key()
+		if t.touch.pending != nil || t.touch.swipe != nil {
+			pending := t.touch.pending != nil
+			t.cancelResize()
+			if pending && k.Code == uv.KeyEscape {
+				return actionNone, nil
+			}
+		}
+		if s := t.selection; s != nil && s.anchor != s.end {
+			if k.Mod&uv.ModCtrl != 0 && (k.Code == 'c' || k.Code == 'C') {
+				t.copySelection()
+				return actionNone, nil
+			}
+			if k.Code == uv.KeyEscape {
+				t.clearSelection()
+				return actionNone, nil
+			}
+		}
+		t.clearSelection()
 		if isDetachKey(k) {
 			return actionDetach, nil
 		}
@@ -228,6 +260,7 @@ func (t *tui) handleEvent(ev uv.Event, c *client.Client) (action, error) {
 			return actionNone, err
 		}
 	case uv.PasteEvent:
+		t.clearSelection()
 		if t.focus == "" {
 			return actionNone, nil
 		}
@@ -244,11 +277,63 @@ func (t *tui) handleEvent(ev uv.Event, c *client.Client) (action, error) {
 }
 
 func (t *tui) handleMouse(ev uv.MouseEvent, c *client.Client) error {
+	if t.handleDivider(ev) {
+		t.clearSelection()
+		return t.syncSize(c)
+	}
 	name, in, ok := t.routeMouse(ev)
-	if !ok {
+	if !ok || t.localMouse(name, &in) {
 		return nil
 	}
 	return c.Send(&protocol.Message{Type: protocol.TypeInput, Name: name, Input: &in})
+}
+
+// handleDivider captures a left-button gesture only if it starts on a divider.
+// A drag started inside a pane remains owned by its application.
+func (t *tui) handleDivider(ev uv.MouseEvent) bool {
+	m := ev.Mouse()
+	switch ev.(type) {
+	case uv.MouseWheelEvent:
+		return t.termux && t.drag == nil && !t.root.isLeaf() && t.swipeDivider(m, time.Now())
+	case uv.MouseClickEvent:
+		if m.Button != uv.MouseLeft || t.root.isLeaf() {
+			return false
+		}
+		pending := t.touch.pending
+		t.cancelResize()
+		if pending != nil {
+			// Consume both halves of the target tap, including its release.
+			t.drag = pending
+			t.touch.moved = true
+			return true
+		}
+		for _, d := range layoutTree(t.root, t.width, t.height).dividers {
+			r := d.rect
+			if m.X >= r.x && m.X < r.x+r.w && m.Y >= r.y && m.Y < r.y+r.h {
+				t.drag = &d
+				t.dirty = true
+				return true
+			}
+		}
+	case uv.MouseMotionEvent, uv.MouseReleaseEvent:
+		d := t.drag
+		if d == nil || (m.Button != uv.MouseLeft && m.Button != uv.MouseNone) {
+			return false
+		}
+		if d.move(m.X, m.Y) {
+			t.touch.moved = true
+			t.dirty = true
+		}
+		if _, released := ev.(uv.MouseReleaseEvent); released {
+			tap := t.termux && !t.touch.moved
+			t.cancelResize()
+			if tap {
+				t.touch.pending = d
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // routeMouse maps an outer-terminal mouse event to the pane and session it
@@ -406,6 +491,8 @@ func (t *tui) applyEnded(ended []string) bool {
 		if t.root == nil || !t.root.contains(name) {
 			continue
 		}
+		t.clearSelection()
+		t.cancelResize()
 		t.root, _ = removeLeaf(t.root, name)
 		delete(t.snapshots, name)
 		delete(t.sentSizes, name)
@@ -513,6 +600,8 @@ func (t *tui) applyOpen(m *protocol.Message) {
 	if !ok {
 		return
 	}
+	t.clearSelection()
+	t.cancelResize()
 	t.root = next
 	t.focus = targets[0]
 
@@ -524,6 +613,17 @@ func (t *tui) applyOpen(m *protocol.Message) {
 		}
 	}
 	t.dirty = true
+}
+
+func (t *tui) resize(width, height int, c *client.Client) error {
+	if width <= 0 || height <= 0 || (width == t.width && height == t.height) {
+		return nil
+	}
+	t.clearSelection()
+	t.cancelResize()
+	t.width, t.height = width, height
+	t.dirty = true
+	return t.syncSize(c)
 }
 
 // syncSize sends the current pane content sizes to the daemon when they

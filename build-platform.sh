@@ -27,8 +27,6 @@ case "$os_name" in
 	Linux*) goos=linux ;;
 	Darwin*) goos=darwin ;;
 	FreeBSD*) goos=freebsd ;;
-	NetBSD*) goos=netbsd ;;
-	OpenBSD*) goos=openbsd ;;
 	DragonFly*) goos=dragonfly ;;
 	SunOS*) goos=solaris ;;
 	MINGW*|MSYS*|CYGWIN*|Windows_NT) goos=windows ;;
@@ -45,14 +43,7 @@ case "$machine" in
 	aarch64|arm64) goarch=arm64 ;;
 	armv6*|armv7*|armv8l|arm) goarch=arm ;;
 	riscv64) goarch=riscv64 ;;
-	ppc64le) goarch=ppc64le ;;
-	ppc64) goarch=ppc64 ;;
-	s390x) goarch=s390x ;;
 	loongarch64|loong64) goarch=loong64 ;;
-	mipsel|mipsle) goarch=mipsle ;;
-	mips64el) goarch=mips64le ;;
-	mips) goarch=mips ;;
-	mips64) goarch=mips64 ;;
 esac
 if [ -z "$goarch" ]; then
 	goarch="$(go env GOHOSTARCH)"

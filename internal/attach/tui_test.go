@@ -1,8 +1,13 @@
 package attach
 
 import (
+	"bytes"
+	"io"
 	"reflect"
+	"strings"
 	"testing"
+
+	uv "github.com/charmbracelet/ultraviolet"
 
 	"1503dev/trm/internal/protocol"
 )
@@ -143,5 +148,76 @@ func TestApplyEndedMixedTree(t *testing.T) {
 	}
 	if tui.root != nil || tui.focus != "" {
 		t.Errorf("root=%+v focus=%q after all ended", tui.root, tui.focus)
+	}
+}
+
+func TestResizeSplitViewport(t *testing.T) {
+	scr := uv.NewTerminalScreen(io.Discard, nil)
+	scr.EnterAltScreen()
+	scr.Resize(81, 25)
+	ui := &tui{
+		root:  newTree([]string{"a", "b"}, SplitHorizontal),
+		width: 81, height: 25, screen: scr,
+		sentSizes: map[string]sizePair{"a": {40, 24}, "b": {40, 24}},
+	}
+	for _, size := range []sizePair{{81, 25}, {0, 25}, {81, 0}} {
+		if err := ui.resize(size.cols, size.rows, nil); err != nil || ui.dirty {
+			t.Fatalf("unexpected redraw for %+v: %v", size, err)
+		}
+	}
+	// A temporary undersized viewport must not resize the sessions. Returning
+	// to the original size must repaint even though no daemon update is due.
+	for _, size := range []sizePair{{2, 1}, {81, 25}} {
+		if err := ui.resize(size.cols, size.rows, nil); err != nil || !ui.dirty {
+			t.Fatalf("expected redraw for %+v: %v", size, err)
+		}
+		if err := ui.draw(); err != nil {
+			t.Fatal(err)
+		}
+		if scr.Width() != size.cols || scr.Height() != size.rows {
+			t.Fatalf("screen = %dx%d, want %+v", scr.Width(), scr.Height(), size)
+		}
+		ui.dirty = false
+	}
+	if got := scr.CellAt(40, 0).Content; got != "\u2502" {
+		t.Errorf("missing divider after restore: %q", got)
+	}
+}
+
+func TestIncrementalPaneOutput(t *testing.T) {
+	t.Setenv("WT_SESSION", "test")
+	t.Setenv("TRM_FULL_REDRAW", "")
+	var out bytes.Buffer
+	scr := uv.NewTerminalScreen(&out, nil)
+	scr.SetSynchronizedUpdates(true)
+	scr.EnterAltScreen()
+	snapshot := func(text string) protocol.Snapshot {
+		snap := protocol.Snapshot{Rows: 1, Cols: len(text)}
+		for _, r := range text {
+			snap.Cells = append(snap.Cells, protocol.Cell{Content: string(r), Width: 1})
+		}
+		return snap
+	}
+	ui := &tui{root: newTree([]string{"a", "b"}, SplitHorizontal), width: 61, height: 8, screen: scr, fullRedraw: fullRedrawEnabled(), snapshots: map[string]protocol.Snapshot{"a": snapshot("stable"), "b": snapshot("old")}}
+	draw := func() string {
+		out.Reset()
+		if err := ui.draw(); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if initial := draw(); !strings.Contains(initial, "stable") {
+		t.Fatalf("missing first pane: %q", initial)
+	}
+	ui.snapshots["b"] = snapshot("X")
+	delta := draw()
+	if !strings.Contains(delta, "X") || strings.Contains(delta, "stable") || strings.Contains(delta, "\x1b[2J") || strings.Contains(delta, "trm") {
+		t.Fatalf("expected only the changed pane: %q", delta)
+	}
+	if scr.CellAt(32, 0).Content != " " || scr.CellAt(33, 0).Content != " " {
+		t.Fatal("shorter snapshot left stale text")
+	}
+	if got := draw(); got != "" {
+		t.Fatalf("unchanged frame wrote %q", got)
 	}
 }

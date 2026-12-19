@@ -70,6 +70,7 @@ const (
 	mouseBitHighlight
 	mouseBitDrag
 	mouseBitMotion
+	mouseBitSGR
 )
 
 // createSession starts command (or an interactive shell when command is
@@ -147,6 +148,8 @@ func (s *Session) watchMouseModes() {
 func (s *Session) setMouseMode(mode ansi.Mode, enabled bool) {
 	var bit uint32
 	switch mode {
+	case ansi.ModeMouseExtSgr:
+		bit = mouseBitSGR
 	case ansi.ModeMouseX10:
 		bit = mouseBitPress
 	case ansi.ModeMouseNormal:
@@ -384,6 +387,23 @@ func (s *Session) Paste(text string) {
 // modes and forwards it to the PTY. cvt drops the event when the application
 // has not enabled mouse tracking.
 func (s *Session) SendMouse(m uv.MouseEvent) {
+	mode := s.MouseMode()
+	switch ev := m.(type) {
+	case uv.MouseMotionEvent:
+		if mode < protocol.MouseModeDrag || (ev.Button == uv.MouseNone && mode != protocol.MouseModeMotion) {
+			return
+		}
+	case uv.MouseReleaseEvent:
+		if mode < protocol.MouseModeClick {
+			return
+		}
+		// Legacy mouse reports encode release as button 3. Only SGR
+		// distinguishes press and release by the final M/m byte.
+		if s.mouseModes.Load()&mouseBitSGR == 0 {
+			ev.Button = uv.MouseNone
+			m = ev
+		}
+	}
 	s.emu.SendMouse(m)
 }
 

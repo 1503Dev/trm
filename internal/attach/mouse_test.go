@@ -23,8 +23,8 @@ func TestDesiredMouseMode(t *testing.T) {
 		{"single click", newLeaf("a"), "a", protocol.MouseModeClick, true, uv.MouseModeClick},
 		{"single drag", newLeaf("a"), "a", protocol.MouseModeDrag, true, uv.MouseModeDrag},
 		{"single motion clamps to drag", newLeaf("a"), "a", protocol.MouseModeMotion, true, uv.MouseModeDrag},
-		{"split no snapshot", newTree([]string{"a", "b"}, SplitHorizontal), "a", 0, false, uv.MouseModeClick},
-		{"split focused none", newTree([]string{"a", "b"}, SplitHorizontal), "a", protocol.MouseModeNone, true, uv.MouseModeClick},
+		{"split no snapshot", newTree([]string{"a", "b"}, SplitHorizontal), "a", 0, false, uv.MouseModeDrag},
+		{"split focused none", newTree([]string{"a", "b"}, SplitHorizontal), "a", protocol.MouseModeNone, true, uv.MouseModeDrag},
 		{"split focused drag", newTree([]string{"a", "b"}, SplitHorizontal), "a", protocol.MouseModeDrag, true, uv.MouseModeDrag},
 	}
 	for _, tc := range tests {
@@ -101,5 +101,88 @@ func TestRouteMouseFocusAndCoordinates(t *testing.T) {
 	name, in, ok = ui.routeMouse(drag)
 	if !ok || name != "a" || in.Mouse.Action != "motion" {
 		t.Fatalf("routeMouse(drag) = %q, %+v, %v", name, in, ok)
+	}
+}
+
+func TestDragDivider(t *testing.T) {
+	ui := &tui{root: newTree([]string{"a", "b", "c"}, SplitHorizontal), width: 62, height: 20, focus: "c"}
+	if ui.handleDivider(uv.MouseClickEvent{X: 1, Y: 1, Button: uv.MouseLeft}) ||
+		ui.handleDivider(uv.MouseMotionEvent{X: 20, Y: 1, Button: uv.MouseLeft}) {
+		t.Fatal("drag starting in a pane was captured")
+	}
+	if !ui.handleDivider(uv.MouseClickEvent{X: 20, Y: 5, Button: uv.MouseLeft}) ||
+		!ui.handleDivider(uv.MouseMotionEvent{X: 30, Y: 8, Button: uv.MouseLeft}) {
+		t.Fatal("divider drag was not captured")
+	}
+	check := func(width int, want ...int) {
+		t.Helper()
+		l := layoutTree(ui.root, width, ui.height)
+		if !l.ok || len(l.panes) != len(want) {
+			t.Fatalf("invalid layout: %+v", l)
+		}
+		for i, w := range want {
+			if got := l.panes[i].content.w; got != w {
+				t.Fatalf("pane %d width = %d, want %d", i, got, w)
+			}
+		}
+	}
+	check(62, 30, 10, 20)
+	if !ui.handleDivider(uv.MouseReleaseEvent{X: 25, Y: 8, Button: uv.MouseLeft}) || ui.drag != nil || ui.focus != "c" {
+		t.Fatal("release should finish the drag without changing focus")
+	}
+	check(62, 25, 15, 20)
+	check(5, 1, 1, 1)
+	check(122, 50, 30, 40)
+	ui.applyEnded([]string{"b"})
+	check(46, 25, 20)
+}
+
+func TestNestedDividerLimits(t *testing.T) {
+	root := newTree([]string{"a", "b"}, SplitVertical)
+	root, _ = replaceLeaf(root, "b", SplitVertical, []string{"c", "d"})
+	ui := &tui{root: root, width: 40, height: 24, focus: "a"}
+	for _, ev := range []uv.MouseEvent{
+		uv.MouseClickEvent{X: 10, Y: 11, Button: uv.MouseLeft},
+		uv.MouseMotionEvent{X: 0, Y: 23, Button: uv.MouseLeft},
+		uv.MouseReleaseEvent{X: 0, Y: 23, Button: uv.MouseLeft},
+	} {
+		if !ui.handleDivider(ev) {
+			t.Fatalf("not captured: %v", ev)
+		}
+	}
+	l := layoutTree(root, 40, 24)
+	if !l.ok || l.panes[0].content.h != 19 || l.panes[1].content.h != 1 || l.panes[2].content.h != 1 {
+		t.Fatalf("drag must leave room for nested panes and their divider: %+v", l)
+	}
+}
+
+func TestPaneSelectionAndRightClick(t *testing.T) {
+	ui := &tui{width: 11, height: 4, root: newTree([]string{"app", "shell"}, SplitHorizontal), focus: "app", snapshots: map[string]protocol.Snapshot{
+		"app": {MouseMode: protocol.MouseModeClick},
+		"shell": {Cols: 5, Rows: 2, Cells: []protocol.Cell{
+			{Content: "A", Width: 1}, {Content: "\u4e2d", Width: 2}, {}, {Content: "B", Width: 1}, {Width: 1},
+			{Content: "C", Width: 1}, {Content: "D", Width: 1},
+		}},
+	}}
+	for _, ev := range []uv.MouseEvent{
+		uv.MouseClickEvent{X: 7, Y: 1, Button: uv.MouseLeft},
+		uv.MouseMotionEvent{X: 8, Y: 0, Button: uv.MouseLeft},
+		uv.MouseReleaseEvent{X: 8, Y: 0, Button: uv.MouseLeft},
+	} {
+		if err := ui.handleMouse(ev, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ui.selection == nil || ui.selection.dragging || ui.selection.text() != "\u4e2dB\nCD" {
+		t.Fatalf("wrong reverse selection: %+v", ui.selection)
+	}
+	for _, ev := range []uv.MouseEvent{uv.MouseClickEvent{X: 2, Y: 1, Button: uv.MouseRight}, uv.MouseReleaseEvent{X: 2, Y: 1, Button: uv.MouseRight}} {
+		name, in, ok := ui.routeMouse(ev)
+		if !ok || name != "app" || ui.localMouse(name, &in) || in.Mouse.Button != int(uv.MouseRight) || in.Mouse.X != 2 || in.Mouse.Y != 1 {
+			t.Fatalf("right click not routed: %+v", in)
+		}
+	}
+	if ui.selection != nil {
+		t.Fatal("selection should clear on focus change")
 	}
 }

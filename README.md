@@ -26,13 +26,14 @@ Attach:
   -v  vertical split (panes stacked)
   Ctrl+\ detaches and returns the session to the background.
   Ctrl+] or clicking a pane switches focus in split mode.
-  Mouse/touch input is forwarded when the application enables mouse tracking.     Inside a trm session, attach replaces the focused pane in the parent trm
-  instead of starting a nested TUI. Several targets are split inside that pane
-  (-h/-v, vertical by default).
+  Drag a divider with the left mouse button to resize adjacent panes.
+  Termux: tap a divider, then tap its new position or swipe vertically.
+  Swipe up to move up/left, down to move down/right. Esc cancels a tap.
 ```
 
 ## Gallery
 ![screenshot-termux](.assets/shot-termux.jpg)
+![screenshot-windows](.assets/shot-windows.png)
 
 ## Build
 - Build all platforms
@@ -51,7 +52,8 @@ Attach:
 ```
 
 ## Generative AI Use Statement
-DeepSeek v4.1 Flash 1214 > 99%
+DeepSeek v4.1 Flash 1214 > 85%
+GPT-6.3 Astra < 15%
 
 ## License
 Apache 2.0 License

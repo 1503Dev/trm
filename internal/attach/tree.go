@@ -6,6 +6,7 @@ type node struct {
 	name     string
 	dir      Direction
 	children []*node
+	weights  []int // child sizes at the last drag; nil means equal shares
 }
 
 func (n *node) isLeaf() bool {
@@ -129,12 +130,15 @@ func removeLeaf(n *node, name string) (*node, bool) {
 	}
 	children := make([]*node, 0, len(n.children))
 	removed := false
-	for _, child := range n.children {
+	for i, child := range n.children {
 		next, ok := removeLeaf(child, name)
 		if ok {
 			removed = true
 		}
 		if next != nil {
+			if n.weights != nil {
+				n.weights[len(children)] = n.weights[i]
+			}
 			children = append(children, next)
 		}
 	}
@@ -148,6 +152,9 @@ func removeLeaf(n *node, name string) (*node, bool) {
 		return children[0], true
 	default:
 		n.children = children
+		if n.weights != nil {
+			n.weights = n.weights[:len(children)]
+		}
 		return n, true
 	}
 }
