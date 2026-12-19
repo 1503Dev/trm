@@ -221,3 +221,25 @@ func TestIncrementalPaneOutput(t *testing.T) {
 		t.Fatalf("unchanged frame wrote %q", got)
 	}
 }
+
+func TestDetachPaneKeepsOtherPanes(t *testing.T) {
+	ui := &tui{root: newTree([]string{"a", "b", "c"}, SplitHorizontal), focus: "b", snapshots: map[string]protocol.Snapshot{"a": {Name: "a"}, "b": {Name: "b"}, "c": {Name: "c"}}, sentSizes: map[string]sizePair{"a": {}, "b": {}, "c": {}}}
+	if ui.detachPane("b") {
+		t.Fatal("detaching one pane should keep attach screen")
+	}
+	if got := ui.root.leafNames(); len(got) != 2 || got[0] != "a" || got[1] != "c" {
+		t.Fatalf("panes=%v", got)
+	}
+	if ui.focus != "c" {
+		t.Fatalf("focus=%q, want c", ui.focus)
+	}
+	if _, ok := ui.snapshots["b"]; ok {
+		t.Fatal("detached snapshot remains")
+	}
+	if ui.detachPane("a") || ui.root == nil {
+		t.Fatal("detaching a remaining pane should keep screen")
+	}
+	if !ui.detachPane("c") || ui.root != nil {
+		t.Fatal("detaching last pane should close screen")
+	}
+}

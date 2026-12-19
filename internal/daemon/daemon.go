@@ -211,6 +211,8 @@ func (s *Server) handleRequest(c *protocol.Conn, m *protocol.Message) {
 		resp = s.handleTerminate(m)
 	case protocol.OpOpen:
 		resp = s.handleOpen(m)
+	case protocol.OpDetach:
+		resp = s.handleDetach(m)
 	default:
 		resp.ErrCode = protocol.ErrInternal
 		resp.ErrDetail = "unknown operation"
@@ -329,6 +331,55 @@ func (s *Server) handleTerminate(m *protocol.Message) protocol.Message {
 
 	sess.Terminate()
 	resp.OK = true
+	return resp
+}
+
+// handleDetach asks the parent attachment displaying the current session to
+// leave that pane without terminating the session.
+func (s *Server) handleDetach(m *protocol.Message) protocol.Message {
+	resp := protocol.Message{Type: protocol.TypeResponse}
+	if !protocol.ValidName(m.Current) {
+		resp.ErrCode = protocol.ErrSessionNotFound
+		resp.ErrDetail = m.Current
+		return resp
+	}
+	s.mu.Lock()
+	current, ok := s.sessions[m.Current]
+	if !ok {
+		s.mu.Unlock()
+		resp.ErrCode = protocol.ErrSessionNotFound
+		resp.ErrDetail = m.Current
+		return resp
+	}
+	currentID, lastInput := current.id, current.LastInput()
+	candidates := make([]*attachment, 0, len(s.attachments))
+	for _, a := range s.attachments {
+		a.mu.Lock()
+		id, viewed := a.views[m.Current]
+		a.mu.Unlock()
+		if viewed && id == currentID {
+			candidates = append(candidates, a)
+		}
+	}
+	s.mu.Unlock()
+	// The attachment that most recently received input from this session is
+	// the parent in which `trm d` is running.
+	if lastInput != 0 {
+		for i, a := range candidates {
+			if a.id == lastInput {
+				candidates[0], candidates[i] = candidates[i], candidates[0]
+				break
+			}
+		}
+	}
+	for _, a := range candidates {
+		if err := a.conn.Send(&protocol.Message{Type: protocol.TypeDetach, Current: m.Current}); err == nil {
+			resp.OK = true
+			return resp
+		}
+	}
+	resp.ErrCode = protocol.ErrNoParent
+	resp.ErrDetail = m.Current
 	return resp
 }
 

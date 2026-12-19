@@ -39,6 +39,8 @@ const (
 	// focused pane with the named sessions. It is used when trm attach runs
 	// inside a trm session.
 	OpOpen = "open"
+	// OpDetach asks the parent attachment to leave the current session view.
+	OpDetach = "detach"
 )
 
 // Split directions carried by OpOpen requests and TypeOpen notifications.

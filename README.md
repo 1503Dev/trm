@@ -10,7 +10,7 @@ Usage:                                                                          
   trm -v, --version               Print the version
 
 Commands:                                                                         new, n [name] [command...]      Create a new session
-  attach, a [-h|-v] <name>...     Attach to one or more sessions
+  attach, a [-h|-v|--horizontal|--vertical] <name>...     Attach to one or more sessions
   list, ls, l                     List sessions
   terminate, t <name>             Terminate a session
   help                            Show this help
@@ -26,6 +26,7 @@ Attach:
   -v  vertical split (panes stacked)
   Ctrl+\ detaches and returns the session to the background.
   Ctrl+] or clicking a pane switches focus in split mode.
+  trm detach (d) detaches from the current session without terminating it.
   Drag a divider with the left mouse button to resize adjacent panes.
   Termux: tap a divider, then tap its new position or swipe vertically.
   Swipe up to move up/left, down to move down/right. Esc cancels a tap.

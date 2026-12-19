@@ -20,7 +20,7 @@ import (
 )
 
 // Version is the application version.
-const Version = "1.0.1"
+const Version = "1.0.2"
 
 func versionLine() string {
 	return "v" + Version
@@ -60,6 +60,8 @@ func Run(args []string) int {
 		return cmdNew(args[1:])
 	case "attach", "a":
 		return cmdAttach(args[1:])
+	case "detach", "detatch", "d":
+		return cmdDetach(args[1:])
 	case "list", "ls", "l":
 		return cmdList(args[1:])
 	case "terminate", "t":
@@ -285,9 +287,13 @@ func cmdAttach(args []string) int {
 		dir = attach.SplitHorizontal
 	case hasV:
 		dir = attach.SplitVertical
-	case len(names) > 1 && !inTRM:
-		fmt.Fprintln(os.Stderr, i18n.T("err.splitRequired"))
-		return 1
+	case len(names) > 1:
+		width, height := currentSize()
+		if width >= height {
+			dir = attach.SplitHorizontal
+		} else {
+			dir = attach.SplitVertical
+		}
 	}
 
 	seen := make(map[string]bool, len(names))
@@ -307,6 +313,32 @@ func cmdAttach(args []string) int {
 		return openInParent(os.Getenv("TRM_SESSION"), names, dir)
 	}
 	return attach.Run(names, dir)
+}
+
+func cmdDetach(args []string) int {
+	if len(args) != 0 {
+		fmt.Fprintln(os.Stderr, i18n.T("err.tooManyArgs"))
+		return 1
+	}
+	current := os.Getenv("TRM_SESSION")
+	if current == "" {
+		fmt.Fprintln(os.Stderr, i18n.T("err.noCurrentSession"))
+		return 1
+	}
+	resp, err := client.Request(&protocol.Message{Type: protocol.TypeRequest, Op: protocol.OpDetach, Current: current})
+	if err != nil {
+		if errors.Is(err, client.ErrNoDaemon) {
+			fmt.Fprintln(os.Stderr, i18n.T("err.noParent", current))
+		} else {
+			fmt.Fprintln(os.Stderr, i18n.T("err.daemonConnect", err))
+		}
+		return 1
+	}
+	if !resp.OK {
+		fmt.Fprintln(os.Stderr, uierr.Describe(resp, current))
+		return 1
+	}
+	return 0
 }
 
 // openInParent asks the trm client displaying current to replace its focused

@@ -13,9 +13,10 @@ Usage:
 
 Commands:
   new, n [name] [command...]      Create a new session
-  attach, a [-h|-v] <name>...     Attach to one or more sessions
+  attach, a [-h|-v|--horizontal|--vertical] <name>...     Attach to one or more sessions
   list, ls, l                     List sessions
   terminate, t <name>             Terminate a session
+  detach, d                        Detach from the current session
   help                            Show this help
 
 New:
@@ -25,8 +26,8 @@ New:
     trm new build "go test ./..."
 
 Attach:
-  -h  horizontal split (panes side by side)
-  -v  vertical split (panes stacked)
+  -h, --horizontal  horizontal split (panes side by side)
+  -v, --vertical    vertical split (panes stacked)
   Ctrl+\ detaches and returns the session to the background.
   Ctrl+] or clicking a pane switches focus in split mode.
   Drag a divider with the left mouse button to resize adjacent panes.

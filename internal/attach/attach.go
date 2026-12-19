@@ -192,6 +192,9 @@ func run(names []string, dir Direction) result {
 			if err != nil {
 				return result{errMsg: fmt.Sprintf(i18n.T("err.connectionLost"), err)}
 			}
+			if se.msg != nil && se.msg.Type == protocol.TypeDetach && ui.root == nil {
+				return result{detached: true}
+			}
 			if allEnded {
 				return result{ended: append([]string(nil), ui.ended...)}
 			}
@@ -463,12 +466,57 @@ func (t *tui) handleServer(m *protocol.Message, c *client.Client) (bool, error) 
 		if err := t.syncSize(c); err != nil {
 			return false, err
 		}
+	case protocol.TypeDetach:
+		all := t.detachPane(m.Current)
+		if all {
+			return true, nil
+		}
+		if err := t.syncSize(c); err != nil {
+			return false, err
+		}
 	}
 	return false, nil
 }
 
 func (t *tui) hasName(name string) bool {
 	return t.root.contains(name)
+}
+
+// detachPane removes only the requested pane. The attach screen remains alive
+// while other sessions are still visible.
+func (t *tui) detachPane(name string) bool {
+	if name == "" || t.root == nil || !t.root.contains(name) {
+		return t.root == nil || t.root.leafCount() == 0
+	}
+	names := t.root.leafNames()
+	oldIdx := 0
+	for i, n := range names {
+		if n == t.focus {
+			oldIdx = i
+			break
+		}
+	}
+	t.cancelResize()
+	t.root, _ = removeLeaf(t.root, name)
+	delete(t.snapshots, name)
+	delete(t.sentSizes, name)
+	if t.root == nil || t.root.leafCount() == 0 {
+		t.focus = ""
+		return true
+	}
+	names = t.root.leafNames()
+	if t.root.contains(t.focus) {
+		return false
+	}
+	if oldIdx >= len(names) {
+		oldIdx = len(names) - 1
+	}
+	if oldIdx < 0 {
+		oldIdx = 0
+	}
+	t.focus = names[oldIdx]
+	t.dirty = true
+	return false
 }
 
 // applyEnded removes ended panes while preserving the focused pane when it
