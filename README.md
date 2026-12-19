@@ -31,6 +31,9 @@ Attach:
   (-h/-v, vertical by default).
 ```
 
+## Gallery
+![screenshot-termux](.assets/shot-termux.jpg)
+
 ## Build
 - Build all platforms
 ```bash
